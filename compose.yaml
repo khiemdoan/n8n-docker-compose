@@ -1,0 +1,153 @@
+networks:
+  edge:
+  backend:
+    internal: true
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  restart: always
+
+x-busybox-image: &busybox-image busybox:1.37
+x-init-caps: &init-caps [CHOWN, FOWNER]
+
+services:
+  waf:
+    <<: *hardening
+    image: docker.io/owasp/modsecurity-crs:4.25-nginx-lts
+    user: "101:101"
+    ports:
+      - 5678:8080/tcp
+    environment:
+      BACKEND: http://n8n:5678
+      BLOCKING_PARANOIA: 1
+      ALLOWED_METHODS: GET HEAD POST PUT PATCH DELETE OPTIONS
+      MODSEC_REQ_BODY_LIMIT: 13107200
+      NGINX_ALWAYS_TLS_REDIRECT: "off"
+    tmpfs:
+      - /tmp:mode=1777
+      - /var/cache/nginx:mode=1777
+    networks:
+      - edge
+    depends_on:
+      n8n:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 60s
+      timeout: 1s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+
+  n8n:
+    <<: *hardening
+    image: docker.n8n.io/n8nio/n8n
+    user: "1000:1000"
+    read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Database
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: "5432"
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      # URLs (n8n sits behind the WAF)
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      N8N_EDITOR_BASE_URL: ${N8N_PUBLIC_URL:-http://localhost:5678/}
+      WEBHOOK_URL: ${N8N_PUBLIC_URL:-http://localhost:5678/}
+      N8N_PROXY_HOPS: "1"
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-false}
+      # Secrets & misc
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_DIAGNOSTICS_ENABLED: ${N8N_DIAGNOSTICS_ENABLED:-false}
+      GENERIC_TIMEZONE: ${TIMEZONE:-UTC}
+      TZ: ${TIMEZONE:-UTC}
+      # External task runners
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:?set N8N_RUNNERS_AUTH_TOKEN in .env}
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+    pre_start:
+      - image: *busybox-image
+        user: "0:0"
+        cap_add: *init-caps
+        command: ["sh", "-c", "chown 1000:1000 /home/node/.n8n && chmod 700 /home/node/.n8n"]
+    volumes:
+      - .data/n8n:/home/node/.n8n
+    tmpfs:
+      - /tmp:mode=1777
+      - /home/node/.cache:uid=1000,gid=1000,mode=0700
+    networks:
+      - edge
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5678/healthz/readiness"]
+      interval: 60s
+      timeout: 1s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+
+  runners:
+    <<: *hardening
+    image: docker.n8n.io/n8nio/runners
+    user: "1000:1000"
+    read_only: true
+    depends_on:
+      n8n:
+        condition: service_healthy
+    environment:
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN}
+      N8N_RUNNERS_TASK_BROKER_URI: http://n8n:5679
+      N8N_RUNNERS_AUTO_SHUTDOWN_TIMEOUT: "15"
+      GENERIC_TIMEZONE: ${TIMEZONE:-UTC}
+      TZ: ${TIMEZONE:-UTC}
+    tmpfs:
+      - /tmp:mode=1777
+      - /home/runner:uid=1000,gid=1000,mode=0700
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5680/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+
+  postgres:
+    <<: *hardening
+    image: registry.access.redhat.com/hi/postgresql:18-fips
+    user: "999:999"
+    read_only: true
+    shm_size: 128mb
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    pre_start:
+      - image: *busybox-image
+        user: "0:0"
+        cap_add: *init-caps
+        command: ["sh", "-c", "chown 999:999 /var/lib/postgresql/data && chmod 700 /var/lib/postgresql/data"]
+    volumes:
+      - .data/postgres:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql:uid=999,gid=999,mode=3775
+      - /tmp:mode=1777
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 60s
+      timeout: 1s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
