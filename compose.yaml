@@ -43,7 +43,7 @@ services:
 
   n8n:
     <<: *hardening
-    image: docker.n8n.io/n8nio/n8n
+    image: docker.io/n8nio/n8n
     user: "1000:1000"
     read_only: true
     depends_on:
@@ -98,7 +98,7 @@ services:
 
   runners:
     <<: *hardening
-    image: docker.n8n.io/n8nio/runners
+    image: docker.io/n8nio/runners
     user: "1000:1000"
     read_only: true
     depends_on:
