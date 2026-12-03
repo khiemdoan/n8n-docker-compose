@@ -21,6 +21,8 @@ services:
       - 5678:8080/tcp
     environment:
       BACKEND: http://n8n:5678
+      # Preserve port for n8n origin check on :5678 ($host drops it).
+      PROXY_HOST_HEADER: $$http_host
       BLOCKING_PARANOIA: 1
       ALLOWED_METHODS: GET HEAD POST PUT PATCH DELETE OPTIONS
       MODSEC_REQ_BODY_LIMIT: 13107200
@@ -28,13 +30,16 @@ services:
     tmpfs:
       - /tmp:mode=1777
       - /var/cache/nginx:mode=1777
+    volumes:
+      - ./waf/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/opt/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
     networks:
       - edge
     depends_on:
       n8n:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      # Numeric Host trips OWASP CRS 920350; still probe 127.0.0.1:8080 on the wire.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-H", "Host: localhost", "http://127.0.0.1:8080/healthz"]
       interval: 60s
       timeout: 1s
       retries: 3
